@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight Planner</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<style>
+  :root { --bg:#0f1720; --panel:#16212c; --line:#253545; --text:#e6edf3; --muted:#8ea0b2; --accent:#4aa8ff; --warn:#ffb347; --err:#ff6b6b; --ok:#4cd38a; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f4f6f8; --panel:#fff; --line:#d9e0e7; --text:#17212b; --muted:#5b6b7b; --accent:#0a66c2; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 -apple-system, system-ui, Segoe UI, Roboto, sans-serif; height:100vh; display:flex; flex-direction:column; }
+  header { padding:10px 16px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:baseline; }
+  header h1 { font-size:17px; margin:0; }
+  header span { color:var(--muted); font-size:13px; }
+  main { flex:1; display:grid; grid-template-columns: minmax(0,1.25fr) minmax(0,1fr); min-height:0; }
+  #chat { display:flex; flex-direction:column; min-height:0; border-right:1px solid var(--line); }
+  #log { flex:1; overflow-y:auto; padding:16px; }
+  .msg { margin:0 0 14px; padding:10px 14px; border-radius:10px; background:var(--panel); border:1px solid var(--line); overflow-x:auto; }
+  .user { background:transparent; border-color:var(--accent); }
+  .msg table { border-collapse:collapse; font-size:13px; margin:6px 0; }
+  .msg th, .msg td { border:1px solid var(--line); padding:3px 7px; text-align:left; }
+  .msg img { max-width:100%; border-radius:6px; cursor:zoom-in; }
+  .tool { font:12px/1.4 ui-monospace, Menlo, monospace; color:var(--muted); margin:0 0 6px; padding:4px 10px; border-left:3px solid var(--line); }
+  .tool.ok { border-color:var(--ok); } .tool.fail { border-color:var(--err); color:var(--err); } .tool.run { border-color:var(--warn); }
+  .err { color:var(--err); }
+  form { display:flex; gap:8px; padding:12px; border-top:1px solid var(--line); }
+  textarea { flex:1; resize:none; height:64px; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:0 18px; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:wait; }
+  #side { overflow-y:auto; padding:16px; min-height:0; }
+  #side h2 { font-size:14px; margin:0 0 10px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  #gallery figure { margin:0 0 14px; }
+  #gallery img { width:100%; border-radius:8px; border:1px solid var(--line); cursor:zoom-in; }
+  #gallery figcaption { font-size:12px; color:var(--muted); }
+  .examples button { background:var(--panel); color:var(--text); border:1px solid var(--line); padding:6px 10px; margin:0 6px 6px 0; font-weight:400; font-size:13px; }
+  #lightbox { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; align-items:center; justify-content:center; z-index:9; }
+  #lightbox img { max-width:96vw; max-height:94vh; }
+  #plans a { display:block; color:var(--accent); font-size:13px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } #side { border-top:1px solid var(--line); max-height:40vh; } }
+</style>
+</head>
+<body>
+<header><h1>✈ Flight Planner</h1><span>Claude + aviationweather.gov · not a substitute for an official briefing, NOTAMs/TFRs or your POH</span></header>
+<main>
+  <section id="chat">
+    <div id="log">
+      <div class="msg examples">
+        <p>Tell me the trip, aircraft and altitude. For example:</p>
+        <button>Plan KDEN to KSLC direct in a TBM 960 at FL280, departing 18Z today. Full briefing.</button>
+        <button>C172S, KAPA to KCOS at 9500 VFR leaving in 2 hours. Freezing level and icing?</button>
+        <button>Show me the GFA temps and winds at FL180 over the Rockies, +6h.</button>
+        <button>Save my aircraft: N123AB, SR22, 170 kt TAS on 16 gph…</button>
+      </div>
+    </div>
+    <form id="f"><textarea id="t" placeholder="Ask for a flight plan, a chart, winds at a level…"></textarea><button id="send">Send</button></form>
+  </section>
+  <aside id="side">
+    <h2>Charts & screenshots</h2>
+    <div id="gallery"></div>
+    <h2>Saved plans</h2>
+    <div id="plans"></div>
+  </aside>
+</main>
+<div id="lightbox"><img alt=""></div>
+<script>
+const log = document.getElementById('log'), t = document.getElementById('t'), send = document.getElementById('send');
+const gallery = document.getElementById('gallery'), lightbox = document.getElementById('lightbox');
+const toolEls = {};
+let ws;
+
+function md(text) { return DOMPurify.sanitize(marked.parse(text)); }
+function add(cls, html) { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.appendChild(d); log.scrollTop = log.scrollHeight; return d; }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function argStr(o) { return Object.entries(o||{}).map(([k,v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v).slice(0,60) : v}`).join(' '); }
+
+function loadPlans() {
+  fetch('/api/plans').then(r => r.json()).then(list => {
+    document.getElementById('plans').innerHTML = list.map(n => `<a href="/plans/${encodeURIComponent(n)}" target="_blank">${esc(n)}</a>`).join('') || '<span style="color:var(--muted);font-size:13px">none yet</span>';
+  });
+}
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onmessage = ev => {
+    const e = JSON.parse(ev.data);
+    if (e.type === 'text') add('msg', md(e.text));
+    else if (e.type === 'tool_start') toolEls[e.id] = add('tool run', `⏳ ${esc(e.name)} ${esc(argStr(e.input))}`);
+    else if (e.type === 'tool_end') {
+      const el = toolEls[e.id];
+      if (el) { el.className = 'tool ' + (e.ok ? 'ok' : 'fail'); el.textContent = `${e.ok ? '✓' : '✗'} ${el.textContent.slice(2)}${e.ok ? '' : ' — ' + e.summary}`; }
+      for (const src of e.images || []) {
+        const f = document.createElement('figure');
+        f.innerHTML = `<img src="${src}" alt=""><figcaption>${esc(e.name)} · ${esc(src.split('/').pop())}</figcaption>`;
+        gallery.prepend(f);
+        add('msg', `<img src="${src}" alt="">`);
+      }
+      if (e.name === 'save_flight_plan') loadPlans();
+    }
+    else if (e.type === 'error') add('msg err', esc(e.text));
+    else if (e.type === 'done') { send.disabled = false; t.focus(); }
+  };
+  ws.onclose = () => { add('msg err', 'Disconnected — reload the page to start a new session.'); send.disabled = true; };
+}
+
+document.getElementById('f').onsubmit = ev => {
+  ev.preventDefault();
+  const text = t.value.trim(); if (!text || send.disabled) return;
+  add('msg user', esc(text).replace(/\n/g, '<br>'));
+  ws.send(JSON.stringify({ text })); t.value = ''; send.disabled = true;
+};
+t.addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); document.getElementById('f').requestSubmit(); } });
+document.querySelectorAll('.examples button').forEach(b => b.onclick = () => { t.value = b.textContent; t.focus(); });
+document.addEventListener('click', ev => { if (ev.target.tagName === 'IMG' && ev.target.closest('#log, #gallery')) { lightbox.querySelector('img').src = ev.target.src; lightbox.style.display = 'flex'; } });
+lightbox.onclick = () => lightbox.style.display = 'none';
+connect(); loadPlans();
+</script>
+</body>
+</html>

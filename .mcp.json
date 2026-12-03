@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "flightplanner": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "flightplanner.mcp_server"]
+    }
+  }
+}

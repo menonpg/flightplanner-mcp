@@ -1,0 +1,15 @@
+__pycache__/
+.venv/
+data/my_aircraft.json
+data/nasr/
+data/plans/
+data/reports/
+data/shots/
+.claude/settings.local.json
+.DS_Store
+data/poh/
+data/COL3-PoH/
+data/pages_site/
+data/publish.json
+data/private_data/
+data/gfs_cache/

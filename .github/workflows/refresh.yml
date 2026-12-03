@@ -1,0 +1,66 @@
+name: Refresh briefing
+run-name: Refresh ${{ inputs.report || 'all upcoming briefings' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      report:
+        description: "Report folder name (leave blank for all upcoming flights)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: refresh-briefings
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: data, path: _data }
+      - uses: actions/checkout@v4
+        with: { ref: gh-pages, path: _site }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13", cache: pip }
+      - run: pip install -r requirements.txt
+      - name: FAA NASR cache
+        uses: actions/cache@v4
+        with:
+          path: data/nasr
+          key: nasr-${{ github.run_id }}
+          restore-keys: nasr-
+      - name: Rebuild with latest weather
+        env:
+          REPORT: ${{ inputs.report }}
+        run: python -m flightplanner.ci_refresh --site _site --data _data --report "$REPORT" --build-dir _build
+      - name: Publish new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT: ${{ inputs.report }}
+        run: |
+          cd _site
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git commit -q -m "Refresh ${REPORT:-upcoming briefings} with latest weather"
+          for i in 1 2 3 4; do
+            if git push -q origin HEAD:gh-pages; then pushed=1; break; fi
+            echo "gh-pages moved meanwhile; re-staging on top of it (try $i)"
+            git fetch -q origin gh-pages && git reset -q --hard origin/gh-pages
+            (cd .. && python -m flightplanner.ci_refresh --site _site --data _data --build-dir _build --stage-only)
+            git add -A
+            if git diff --cached --quiet; then echo "Nothing newer to publish"; exit 0; fi
+            git commit -q -m "Refresh ${REPORT:-upcoming briefings} with latest weather"
+            sleep $((i * 5))
+          done
+          [ -n "$pushed" ] || { echo "Could not push"; exit 1; }
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" || true
+        shell: bash
